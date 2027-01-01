@@ -116,6 +116,10 @@ enum Commands {
         #[arg(long)]
         post_magica: bool,
 
+        /// Skip installed modules under /data/adb/modules for this late-load session
+        #[arg(long)]
+        skip_modules: bool,
+
         /// Specify kernel KMI version instead of auto-detection
         #[arg(long)]
         kmi: Option<String>,
@@ -987,6 +991,7 @@ pub fn run() -> Result<()> {
             magica,
             allow_shell,
             post_magica,
+            skip_modules,
             kmi,
             package_name,
         } => {
@@ -996,7 +1001,7 @@ pub fn run() -> Result<()> {
                     e
                 });
             }
-            let result = crate::late_load::run(&package_name, kmi, allow_shell);
+            let result = crate::late_load::run(&package_name, kmi, allow_shell, skip_modules);
             if post_magica {
                 info!("Restoring adb properties (post-magica cleanup)...");
                 if let Err(e) = crate::magica::disable_adb_root() {

@@ -34,7 +34,12 @@ fn dump_process_info(label: &str) {
     );
 }
 
-pub fn run(package_name: &String, kmi: Option<String>, allow_shell: bool) -> Result<()> {
+pub fn run(
+    package_name: &String,
+    kmi: Option<String>,
+    allow_shell: bool,
+    skip_modules: bool,
+) -> Result<()> {
     utils::daemonize(false)?;
     info!("late-load command triggered!");
     dump_process_info("late-load start");
@@ -95,21 +100,27 @@ pub fn run(package_name: &String, kmi: Option<String>, allow_shell: bool) -> Res
     crate::module::init_module_dirs();
     crate::hot_install::clean_trash();
 
-    // 5. Handle module updates
-    if let Err(e) = handle_updated_modules() {
-        warn!("handle updated modules failed: {e}");
-    }
+    // 5. Module update/removal hooks can execute third-party scripts. Defer them with modules.
+    if skip_modules {
+        info!("Skipping module update and prune for this late-load session");
+    } else {
+        if let Err(e) = handle_updated_modules() {
+            warn!("handle updated modules failed: {e}");
+        }
 
-    if let Err(e) = prune_modules(Some(Instant::now() + defs::BOOT_STAGE_TIMEOUT)) {
-        warn!("prune modules failed: {e}");
+        if let Err(e) = prune_modules(Some(Instant::now() + defs::BOOT_STAGE_TIMEOUT)) {
+            warn!("prune modules failed: {e}");
+        }
     }
 
     if let Err(e) = restorecon::restorecon() {
         warn!("restorecon failed: {e}");
     }
 
-    // 6. Load SELinux rules
-    if crate::module::load_sepolicy_rule().is_err() {
+    // 6. SELinux rules shipped by third-party modules are part of module activation.
+    if skip_modules {
+        info!("Skipping third-party module sepolicy.rule files");
+    } else if crate::module::load_sepolicy_rule().is_err() {
         warn!("load sepolicy.rule failed");
     }
 
@@ -123,18 +134,23 @@ pub fn run(package_name: &String, kmi: Option<String>, allow_shell: bool) -> Res
         warn!("init features failed: {e}");
     }
 
-    // 8. Execute late-load stage scripts with a shared boot deadline
+    // 8. Run non-module callbacks either way; module callbacks stay deferred when requested.
     let wait = ScriptWait::Until(Instant::now() + defs::BOOT_STAGE_TIMEOUT);
-    init_event::run_stage("late-load", wait);
+    if skip_modules {
+        info!("Skipping third-party module late-load scripts, system.prop and mounts");
+        init_event::run_stage_without_modules("late-load", wait);
+    } else {
+        init_event::run_stage("late-load", wait);
 
-    // 9. Load system.prop
-    if let Err(e) = crate::module::load_system_prop() {
-        warn!("load system.prop failed: {e}");
-    }
+        // 9. Load system.prop
+        if let Err(e) = crate::module::load_system_prop() {
+            warn!("load system.prop failed: {e}");
+        }
 
-    // 10. Run the selected provider (metamodule script or built-in executor).
-    if let Err(e) = magic_mount::mount_selected_provider() {
-        warn!("module mount failed: {e:#}");
+        // 10. Run the selected provider (metamodule script or built-in executor).
+        if let Err(e) = magic_mount::mount_selected_provider() {
+            warn!("module mount failed: {e:#}");
+        }
     }
 
     match crate::umount_config::apply() {
@@ -146,14 +162,16 @@ pub fn run(package_name: &String, kmi: Option<String>, allow_shell: bool) -> Res
         Err(e) => warn!("umount config could not be read or applied: {e:#}"),
     }
 
-    // 11. Execute post-mount stage scripts using the same deadline
-    init_event::run_stage("post-mount", wait);
-
-    // 12. Execute service stage scripts (non-blocking)
-    init_event::run_stage("service", ScriptWait::NoWait);
-
-    // 13. Execute boot-completed stage scripts (non-blocking)
-    init_event::run_stage("boot-completed", ScriptWait::NoWait);
+    // 11-13. Keep common scripts and plugin callbacks, but defer module scripts when requested.
+    if skip_modules {
+        init_event::run_stage_without_modules("post-mount", wait);
+        init_event::run_stage_without_modules("service", ScriptWait::NoWait);
+        init_event::run_stage_without_modules("boot-completed", ScriptWait::NoWait);
+    } else {
+        init_event::run_stage("post-mount", wait);
+        init_event::run_stage("service", ScriptWait::NoWait);
+        init_event::run_stage("boot-completed", ScriptWait::NoWait);
+    }
 
     // The jailbreak path reaches the end of its own boot sequence here, so the
     // step recorded for it is done: a record that survives has to mean the
