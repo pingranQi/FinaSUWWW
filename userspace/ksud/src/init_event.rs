@@ -241,6 +241,16 @@ pub fn on_post_fs_data() -> Result<()> {
 }
 
 pub fn run_stage(stage: &str, wait: ScriptWait) {
+    run_stage_inner(stage, wait, true);
+}
+
+/// Run a lifecycle stage without executing scripts from /data/adb/modules.
+/// Common scripts and independent plugin callbacks retain their normal timing.
+pub fn run_stage_without_modules(stage: &str, wait: ScriptWait) {
+    run_stage_inner(stage, wait, false);
+}
+
+fn run_stage_inner(stage: &str, wait: ScriptWait, include_modules: bool) {
     utils::umask(0);
 
     if utils::has_magisk() {
@@ -259,14 +269,18 @@ pub fn run_stage(stage: &str, wait: ScriptWait) {
         warn!("Failed to exec common {stage} scripts: {e}");
     }
 
-    // execute metamodule stage script first (priority)
-    if let Err(e) = metamodule::exec_stage_script(stage, wait) {
-        warn!("Failed to exec metamodule {stage} script: {e}");
-    }
+    if include_modules {
+        // execute metamodule stage script first (priority)
+        if let Err(e) = metamodule::exec_stage_script(stage, wait) {
+            warn!("Failed to exec metamodule {stage} script: {e}");
+        }
 
-    // execute regular modules stage scripts
-    if let Err(e) = crate::module::exec_stage_script(stage, wait) {
-        warn!("Failed to exec {stage} scripts: {e}");
+        // execute regular modules stage scripts
+        if let Err(e) = crate::module::exec_stage_script(stage, wait) {
+            warn!("Failed to exec {stage} scripts: {e}");
+        }
+    } else {
+        info!("Skipping /data/adb/modules scripts for {stage}");
     }
     crate::feature::detect_external_changes(stage);
 
